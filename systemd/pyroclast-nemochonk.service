@@ -12,6 +12,8 @@ WorkingDirectory=/opt/ai/Pyroclast-data
 ExecStart=/bin/bash /opt/ai/pyroclast-nemochonk/bin/pyr-serve.sh
 # de engine page-lockt tientallen GB voor de GPU
 LimitMEMLOCK=infinity
+# vast maximum i.p.v. zelf leren: een herstart tijdens het laden telt anders als drivercrash, en dan leest de engine blijvend trager
+Environment=PYROCLAST_LOCK=200
 LimitNOFILE=1048576
 # de rekenthreads vragen zelf nice -5 (systemd neemt minder als de container dat niet toestaat)
 LimitNICE=-5
