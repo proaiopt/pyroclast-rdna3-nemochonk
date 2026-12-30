@@ -1,0 +1,28 @@
+# pyroclast-nemochonk: instellingen. Staat na de installatie in /etc/pyroclast-nemochonk/pyr.conf; na een wijziging: pyr-apply
+# 'auto' = gemeten door pyr-tune op deze machine (of een veilige standaard zolang er niet gemeten is).
+
+# --- model ---------------------------------------------------------------------------------------------
+# origineel    ggml-org MXFP4, 53,4 GB: NemoChonk Nano 95B zoals Mistral hem uitbracht                          (standaard)
+# uncensored   AtomicChat MXFP4_MOE, 53,4 GB: aangepaste versie die veel minder weigert; hiermee mat Pyroclast zijn eigen cijfers
+# gsq-iq3s     ISTA-DASLab GSQ-RCO IQ3_S, 40 GB: ~8 GiB minder RAM en meer experts in VRAM; leest 4-6% trager
+# gsq-iq2xxs   ISTA-DASLab GSQ-RCO IQ2_XXS, 28 GB: ~19 GiB minder RAM; merkbaar minder goed in agent-taken
+# Ander model kiezen: MODEL aanpassen en 'pyr-apply' draaien (downloadt wat ontbreekt; het oude model blijft staan).
+MODEL=origineel
+PICTURES=yes               # beelden lezen (3,4 GB extra download, ~3 GiB RAM); no = uit
+
+# --- afstelling ----------------------------------------------------------------------------------------
+RESERVE=auto               # GiB VRAM die vrij blijft. Pyroclast zelf houdt 4 vrij; elke GiB minder is ruimte voor ~300 experts extra
+THREADS=auto               # rekenthreads voor de experts in RAM (auto zonder meting = fysieke cores van deze container, max 16)
+HUGEPAGES=auto             # yes/no: grote geheugenpagina's voor de experts
+CTX=                       # leeg = 1.048.576 tokens; groeit pas als een gesprek het nodig heeft en kost vooraf niets
+PARK=                      # leeg = 8: GiB RAM om andere gesprekken klaar te houden (0 = uit)
+EXTRA_ARGS=                # extra opties voor 'pyroclast serve', bv. "--slots 4"
+
+# --- netwerk -------------------------------------------------------------------------------------------
+HOST=0.0.0.0               # LET OP: Pyroclast kent geen wachtwoord of API-sleutel. 127.0.0.1 = alleen in de container
+PORT=8080
+HOSTNAMES=                 # namen (geen IP's) waaronder je de server bereikt, met komma's, bv. pyroclast.lan
+
+# --- engine --------------------------------------------------------------------------------------------
+# PYRO_REF=main            # leeg = de vaste, bekende commit uit variant.env; pyr-update zet hier de nieuwe commit neer
+# HF_TOKEN=                # alleen nodig als Hugging Face je downloads afknijpt
