@@ -40,7 +40,7 @@ if _host in ("0.0.0.0", "::", ""):
     _host = "127.0.0.1"
 ENGINE = os.environ.get("ENGINE_URL") or f"http://{_host}:{conf('PORT', '8080')}"
 KEY = conf("API_KEY", "")
-HISTORY = ("tok_s", "gpu_util", "gpu_mem_used", "gpu_temp", "gpu_power", "cpu")
+HISTORY = ("tok_s", "gpu_util", "gpu_mem_used", "gpu_temp", "gpu_power", "cpu", "disk_read_mb")
 
 
 def get(path):
@@ -101,6 +101,17 @@ def ram():
         return {}
 
 
+def disk_bytes():
+    """(gelezen, geschreven) bytes van deze container sinds de start; None als het systeem het niet bijhoudt."""
+    stat = text("/sys/fs/cgroup/io.stat")
+    if stat:
+        pairs = [w.split("=") for w in stat.split() if "=" in w]
+        return tuple(sum(int(v) for k, v in pairs if k == key) for key in ("rbytes", "wbytes"))
+    whole = [f for f in (line.split() for line in text("/proc/diskstats").splitlines())
+             if len(f) > 9 and re.fullmatch(r"sd[a-z]+|vd[a-z]+|nvme\d+n\d+", f[2])]
+    return (sum(int(f[5]) for f in whole) * 512, sum(int(f[9]) for f in whole) * 512) if whole else None
+
+
 class Adapter:
     """Meet elke seconde en maakt er de twee antwoorden van die de monitor van Strata vraagt."""
 
@@ -111,6 +122,7 @@ class Adapter:
         self.last = None
         self.prev = None          # (tijd, geschreven tokens)
         self.cpu_prev = None
+        self.disk_prev = None     # (tijd, gelezen, geschreven)
         self.prefill = None       # laatste leessnelheid: blijft staan tot de volgende
         self.totals = {"since": self.started, "requests": 0, "prompt_tokens": 0, "output_tokens": 0}
         self.telemetry = self.metrics = None
@@ -125,6 +137,14 @@ class Adapter:
         if not prev or total <= prev[0]:
             return None
         return round(100 * (1 - (idle - prev[1]) / (total - prev[0])), 1)
+
+    def disk(self, now):
+        """MB/s gelezen en geschreven sinds de vorige meting."""
+        b = disk_bytes()
+        prev, self.disk_prev = self.disk_prev, (now, *b) if b else None
+        if not b or not prev or now <= prev[0]:
+            return None, None
+        return tuple(round(max(0, b[i] - prev[i + 1]) / (now - prev[0]) / 1e6, 1) for i in (0, 1))
 
     def add(self, t, now):
         prompt = (t.get("prompt_n") or 0) + (t.get("cache_n") or 0)
@@ -175,7 +195,8 @@ class Adapter:
         queued = stats.get("queued")
         state = "reading" if prompt else "generating" if busy else "idle"
         g, mem, load = gpu(), ram(), self.cpu()
-        for k, v in zip(HISTORY, (write or 0, g.get("util"), g.get("mem_used"), g.get("temp"), g.get("power"), load)):
+        read_mb, write_mb = self.disk(now)
+        for k, v in zip(HISTORY, (write or 0, g.get("util"), g.get("mem_used"), g.get("temp"), g.get("power"), load, read_mb)):
             self.history[k].append(v)
         name = health.get("model")
         server = f"Pyroclast {health.get('version')}"
@@ -202,6 +223,7 @@ class Adapter:
             "hardware": {"gpu_util": g.get("util"), "gpu_mem_used": g.get("mem_used"), "gpu_mem_total": g.get("mem_total"),
                          "gpu_temp": g.get("temp"), "gpu_power": g.get("power"), "gpu_power_limit": g.get("power_limit"),
                          "gpu_pcie_gen": g.get("pcie_gen"), "gpu_pcie_width": g.get("pcie_width"), "cpu_pct": load,
+                         "disk_read_mb": read_mb, "disk_write_mb": write_mb,
                          "ram_used": mem.get("used"), "ram_total": mem.get("total")},
             "hardware_static": {"gpu_name": "AMD Radeon RX 7900 XTX", "gpu_count": 1, "threads": os.cpu_count()},
             "history": {k: list(v) for k, v in self.history.items()},
