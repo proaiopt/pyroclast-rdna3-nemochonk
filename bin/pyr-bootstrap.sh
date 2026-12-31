@@ -59,6 +59,7 @@ for f in "$PYR_DIR"/bin/pyr-*.sh; do
   n=$(basename "$f" .sh); case "$n" in pyr-lib|pyr-serve|pyr-auto|pyr-tools|pyr-engine|pyr-bootstrap) continue ;; esac
   printf '#!/bin/sh\nexec bash "%s" "$@"\n' "$f" > "/usr/local/bin/$CMD_PREFIX-${n#pyr-}"; chmod 755 "/usr/local/bin/$CMD_PREFIX-${n#pyr-}"
 done
+bash "$PYR_DIR/monitor/install.sh" || warn "monitor niet geinstalleerd; later: bash $PYR_DIR/monitor/install.sh"
 say "model laden (de eerste keer 1-5 minuten)"
 restart_wait || { journalctl -u "$SERVICE" -n 40 --no-pager | sed 's/^/      | /' >&2; die "het model laadde niet: journalctl -u $SERVICE"; }
 smoke_test || die "rooktest mislukte"
