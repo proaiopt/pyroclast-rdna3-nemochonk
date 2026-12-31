@@ -10,6 +10,7 @@ Een klein hulpservertje vertaalt de tellers van Pyroclast en de sensoren naar he
 import glob
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -215,11 +216,17 @@ class Adapter:
             time.sleep(1)
 
 
+FILES = ("pyr-mon.bat", "pyr-mon.py", "strata-monitor.pyz")    # wat een andere computer mag ophalen
+
+
 def listen(address, answer):
     """HTTP-servertje dat alleen de twee vragen van de monitor beantwoordt; answer(pad) geeft de bytes of None."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.lstrip("/") in FILES:
+                self.send_file(self.path.lstrip("/"))
+                return
             known = self.path in ("/v1/telemetry", "/metrics")
             body = answer(self.path) if known else None
             if body is None:
@@ -227,6 +234,22 @@ def listen(address, answer):
                 return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_file(self, name):
+            try:
+                body = (HERE / name).read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
+            host = self.headers.get("Host", "").rsplit(":", 1)[0]
+            if name == "pyr-mon.bat" and re.fullmatch(r"[A-Za-z0-9.-]+", host):
+                body = body.replace(b'set "STD="', f'set "STD={host}"'.encode())     # het adres staat er dan al in
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
