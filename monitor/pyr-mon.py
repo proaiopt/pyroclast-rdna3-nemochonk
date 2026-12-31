@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """pyroclast-nemochonk: de terminalmonitor van Strata (strata-monitor.pyz, MIT), aangesloten op Pyroclast.
 
-Zolang de monitor open is, vertaalt een klein hulpservertje (alleen 127.0.0.1) de tellers van Pyroclast en de
-sensoren naar het formaat dat de monitor van Strata leest. Stoppen met q of Ctrl+C.
+Een klein hulpservertje vertaalt de tellers van Pyroclast en de sensoren naar het formaat dat de monitor van Strata leest.
+
+  pyr-mon.py                        in de container: monitor in deze terminal (stoppen met q)
+  pyr-mon.py --serve                in de container, als service: geeft de meetgegevens door op poort 8081 (alleen lezen)
+  pyr-mon.py --connect http://IP:8081   op een andere computer (Windows: pyr-mon.bat): monitor van die container
 """
 import glob
 import json
@@ -212,18 +215,16 @@ class Adapter:
             time.sleep(1)
 
 
-def serve():
-    """Start de vertaler op een vrije poort van deze machine en geef het adres terug."""
-    adapter = Adapter()
-    adapter.sample()
+def listen(address, answer):
+    """HTTP-servertje dat alleen de twee vragen van de monitor beantwoordt; answer(pad) geeft de bytes of None."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            answers = {"/v1/telemetry": adapter.telemetry, "/metrics": adapter.metrics}
-            if answers.get(self.path) is None:
-                self.send_error(503 if self.path in answers else 404)
+            known = self.path in ("/v1/telemetry", "/metrics")
+            body = answer(self.path) if known else None
+            if body is None:
+                self.send_error(503 if known else 404)
                 return
-            body = json.dumps(answers[self.path]).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -233,19 +234,56 @@ def serve():
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return ThreadingHTTPServer(address, Handler)
+
+
+def measured():
+    """Begint elke seconde te meten en geeft answer(pad) terug."""
+    adapter = Adapter()
+    adapter.sample()
     threading.Thread(target=adapter.run, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def answer(path):
+        data = adapter.telemetry if path == "/v1/telemetry" else adapter.metrics
+        return None if data is None else json.dumps(data).encode()
+
+    return answer
+
+
+def forwarded(remote):
+    """answer(pad) dat de meetgegevens van de container ophaalt. De monitor van Strata praat zonder HTTPS alleen met
+    127.0.0.1; daarom loopt het via deze computer."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def answer(path):
+        try:
+            with opener.open(remote + path, timeout=2) as r:
+                return r.read()
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+
+    return answer
 
 
 def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--serve"]:
+        port = int(os.environ.get("PYR_MON_PORT", "8081"))
+        print(f"meetgegevens op poort {port} (engine: {ENGINE})", flush=True)
+        listen(("0.0.0.0", port), measured()).serve_forever()
+        return 0
+    if args[:1] == ["--connect"] and len(args) > 1:
+        answer, args = forwarded(args[1].rstrip("/")), args[2:]
+    else:
+        answer = measured()
     for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         os.environ.pop(k, None)
+    server = listen(("127.0.0.1", 0), answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(HERE / "strata-monitor.pyz"))
     from strata_cli.monitor_commands import main as monitor
-    return monitor(["monitor", "--url", serve(), *sys.argv[1:]])
+    return monitor(["monitor", "--url", f"http://127.0.0.1:{server.server_address[1]}", *args])
 
 
 if __name__ == "__main__":

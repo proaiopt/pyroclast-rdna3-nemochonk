@@ -9,4 +9,22 @@ python3 -c 'import ensurepip' 2>/dev/null || { apt-get update -qq && apt-get ins
 "$venv/bin/pip" install -q textual==8.2.8
 printf '#!/bin/sh\nexec "%s/bin/python3" "%s/pyr-mon.py" "$@"\n' "$venv" "$here" > /usr/local/bin/pyr-mon
 chmod 755 /usr/local/bin/pyr-mon
-echo "klaar: start de monitor met  pyr-mon  (stoppen met q)"
+# meetgegevens op poort 8081 (alleen lezen), zodat de monitor ook vanaf Windows kan (monitor/pyr-mon.bat)
+cat > /etc/systemd/system/pyr-mon.service <<UNIT
+[Unit]
+Description=Meetgegevens voor de Pyroclast-monitor (poort 8081, alleen lezen)
+After=network-online.target
+
+[Service]
+User=pyroclast
+ExecStart=/usr/bin/python3 -B $here/pyr-mon.py --serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable -q pyr-mon
+systemctl restart pyr-mon
+echo "klaar: in de container  pyr-mon , op Windows  monitor\\pyr-mon.bat  met adres $(hostname -I | awk '{print $1}')"
