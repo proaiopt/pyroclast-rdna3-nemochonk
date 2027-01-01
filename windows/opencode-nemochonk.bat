@@ -79,19 +79,20 @@ if ($v1) {
     id = $id; name = 'NemoChonk Nano 95B'; tool_call = $true; reasoning = $true; attachment = $vision
     modalities = [pscustomobject]@{ input = [object[]]$input_; output = [object[]]@('text') }
     limit = [pscustomobject]@{ context = $context; output = $output }
-    options = [pscustomobject]@{ reasoningEffort = 'low' } })
+    options = [pscustomobject]@{ reasoningEffort = 'max' } })
 } else {
   $p = Child (Child $cfg 'providers') 'pyroclast'
-  Put $p 'name' 'Pyroclast (local)'
-  Put $p 'package' 'aisdk:@ai-sdk/openai-compatible'
+  Put $p 'name' 'Pyroclast (NemoChonk op de LXC)'
+  Put $p 'package' '@opencode/ai/providers/openai-compatible'
   $s = Child $p 'settings'
   Put $s 'baseURL' "$base/v1"
   Put $s 'timeout' $false
   Put (Child $p 'models') $key ([pscustomobject]@{
     modelID = $id; name = 'NemoChonk Nano 95B'
-    settings = [pscustomobject]@{ reasoningEffort = 'low' }
+    body = [pscustomobject]@{ reasoning_effort = 'max' }
+    variants = [object[]]@('low', 'high', 'max' | ForEach-Object { [pscustomobject]@{ id = $_; body = [pscustomobject]@{ reasoning_effort = $_ } } })
     compatibility = [pscustomobject]@{ reasoningField = 'reasoning_content' }
-    capabilities = [pscustomobject]@{ tools = $true; input = [object[]]$input_; output = [object[]]@('text') }
+    capabilities = [pscustomobject]@{ tools = $true; input = [object[]]$input_; output = [object[]]@('text'); reasoning = [pscustomobject]@{ supported = $true } }
     limit = [pscustomobject]@{ context = $context; input = $context - $output; output = $output } })
 }
 if ($env:PYR_DEFAULT -eq '/default') { Put $cfg 'model' "pyroclast/$key" }
@@ -105,5 +106,5 @@ if ($exists) {
 [IO.File]::WriteAllText($file, ($cfg | ConvertTo-Json -Depth 64), (New-Object Text.UTF8Encoding($false)))
 $fmt = 2; if ($v1) { $fmt = 1 }
 Write-Host "klaar: $file (formaat van OpenCode $fmt)" -ForegroundColor Green
-Write-Host "Start OpenCode opnieuw en kies 'NemoChonk Nano 95B' onder 'Pyroclast (local)'."
+Write-Host "Start OpenCode opnieuw en kies 'NemoChonk Nano 95B' onder 'Pyroclast'."
 exit 0

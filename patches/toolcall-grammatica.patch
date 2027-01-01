@@ -1,0 +1,222 @@
+diff --git a/src/grammar.rs b/src/grammar.rs
+index 83ce6a4..ab2c8ca 100644
+--- a/src/grammar.rs
++++ b/src/grammar.rs
+@@ -722,25 +722,74 @@ enum Phase { /// nothing written yet
+     Open, Thinking, Json, /// a tool call instead of an answer
+     Call, /// Muse: who the message is for, and between two messages
+     Head, Next }
++/// NemoChonk's tool calls, `name[ARGS]{...}` after the mark that begins one: the name has to be one of the tools, the
++/// arguments a JSON object, and after them comes another call or the end. Like the grammar of Mistral's mistral-common.
++struct Call { names: Vec<Vec<u8>>, name: Vec<u8>, json: Machine, /// where the arguments stand; None: still in the name
++    at: Option<u32>, blank: usize }
++const BLANK: usize = 8; // white space in a row where none belongs
++impl Call {
++    fn begin(&mut self) {
++        // after `forget` the machine has no start any more
++        if self.json.start == u32::MAX { self.json = machine(None).expect("any object"); }
++        self.name.clear(); self.at = None; self.blank = 0;
++    }
++    /// Whether `id` may come now; with `keep` it is taken in.
++    fn feed(&mut self, id: u32, tk: &Tokenizer, keep: bool) -> bool {
++        use crate::tok::ARGS;
++        if tk.is_special(id) {
++            return match self.at {
++                None => { let ok = id == ARGS && self.names.contains(&self.name); if ok && keep { self.at = Some(self.json.start); self.blank = 0; } ok }
++                Some(s) => { let ok = (id == tk.c.calls || id == tk.c.eos) && self.json.states[s as usize].end; if ok && keep && id == tk.c.calls { self.begin(); } ok }
++            };
++        }
++        let mut b = tk.bytes(id);
++        if b.is_empty() { return false; }
++        let white = |b: &[u8]| b.iter().all(|c| matches!(c, b' ' | b'\n' | b'\r' | b'\t'));
++        // white space before the name or the arguments, and after them
++        let open = match self.at { None => self.name.is_empty(), Some(s) => s == self.json.start };
++        if open {
++            let n = b.iter().position(|c| !white(&[*c])).unwrap_or(b.len());
++            if n == b.len() { let ok = self.blank + n <= BLANK; if ok && keep { self.blank += n; } return ok; }
++            b = &b[n..];
++        }
++        match self.at {
++            None => {
++                let mut name = self.name.clone();
++                name.extend_from_slice(b);
++                let ok = self.names.iter().any(|n| n.starts_with(&name));
++                if ok && keep { self.name = name; }
++                ok
++            }
++            Some(s) => {
++                let to = self.json.run(s, b);
++                if to == DEAD { return white(b) && self.json.states[s as usize].end && { let ok = self.blank + b.len() <= BLANK; if ok && keep { self.blank += b.len(); } ok }; }
++                if keep { self.at = Some(if self.json.states.len() > 50_000 { self.json.forget(to) } else { to }); }
++                true
++            }
++        }
++    }
++}
++
+ /// What the answer may look like: thoughts first if it likes, then JSON (or a tool call, if there are tools).
+ pub struct Rules { m: Machine, at: u32, phase: Phase, tools: bool, words: Arc<Words>, /// Muse: what stands in the head so far, and what may stand there
+     head: Vec<u8>, heads: Vec<Vec<u8>>, called: bool, pub redrawn: usize, /// how many tokens a thought may have, and has
+     budget: Option<usize>, thought: usize, /// only the thought is limited, not the answer
+     pub free: bool, /// after how many tokens the thoughts end if there is no answer yet, how many there are, and whether that ended them
+     answer_by: Option<usize>, written: usize, cut: bool, /// no thought may begin
+-    no_thoughts: bool }
++    no_thoughts: bool, /// NemoChonk: what its tool calls have to look like
++    call: Option<Box<Call>> }
+ impl Rules {
+     /// `schema`: None for any JSON object. `think`: whether the answer may begin with thoughts.
+     pub fn new(schema: Option<&J>, words: Arc<Words>, think: bool, tools: bool) -> Result<Rules, String> {
+         let m = machine(schema)?;
+-        Ok(Rules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, head: vec![], heads: vec![], called: false, redrawn: 0, budget: None, thought: 0, free: false, answer_by: None, written: 0, cut: false, no_thoughts: false })
++        Ok(Rules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, head: vec![], heads: vec![], called: false, redrawn: 0, budget: None, thought: 0, free: false, answer_by: None, written: 0, cut: false, no_thoughts: false, call: None })
+     }
+     /// For Muse Glimmer: thoughts, comments and calls of `tools` as it likes, but what it says to the user has to be JSON. Without a
+     /// `schema` it has to call a tool. `within`: the answer begins within the message to the user.
+     pub fn muse(schema: Option<Option<&J>>, words: Arc<Words>, tools: &[String], within: bool) -> Result<Rules, String> {
+         let m = machine(schema.flatten())?;
+         let heads = ["self", "commentary"].into_iter().chain(schema.map(|_| "user")).chain(tools.iter().map(|t| t.as_str())).map(|t| format!("assistant to={t}").into_bytes()).collect();
+-        Ok(Rules { at: m.start, m, phase: if within { Phase::Json } else { Phase::Head }, tools: !tools.is_empty(), words, head: b"assistant".to_vec(), heads, called: false, redrawn: 0, budget: None, thought: 0, free: false, answer_by: None, written: 0, cut: false, no_thoughts: false })
++        Ok(Rules { at: m.start, m, phase: if within { Phase::Json } else { Phase::Head }, tools: !tools.is_empty(), words, head: b"assistant".to_vec(), heads, called: false, redrawn: 0, budget: None, thought: 0, free: false, answer_by: None, written: 0, cut: false, no_thoughts: false, call: None })
+     }
+     /// Muse: the thoughts have to end now. Not once it has begun to answer or to call a tool.
+     fn late(&self) -> bool { !self.called && matches!(self.phase, Phase::Thinking | Phase::Head | Phase::Next) && self.answer_by.is_some_and(|n| self.written >= n) }
+@@ -825,6 +874,16 @@ impl Rules {
+     /// The answer is a tool call that the server has begun: a thought in the middle of it would lose the call.
+     pub fn no_thoughts(mut self) -> Rules { self.no_thoughts = true; self }
+     fn spent(&self) -> bool { self.phase == Phase::Thinking && (self.budget.is_some_and(|b| self.thought >= b) || !self.called && self.answer_by.is_some_and(|n| self.written >= n)) }
++    /// NemoChonk: tool calls may only name one of `tools`, with a JSON object as arguments. `begun`: the server has already
++    /// written the mark that begins a call (Some(false)), or the name and [ARGS] as well (Some(true)).
++    pub fn calls_of(mut self, tools: &[String], begun: Option<bool>) -> Result<Rules, String> {
++        let mut call = Call { names: tools.iter().map(|t| t.as_bytes().to_vec()).collect(), name: vec![], json: machine(None)?, at: None, blank: 0 };
++        if begun == Some(true) { call.at = Some(call.json.start); }
++        if begun.is_some() { self.phase = Phase::Call; }
++        self.call = Some(Box::new(call));
++        Ok(self)
++    }
++    fn in_call(&self) -> bool { self.phase == Phase::Call && self.call.is_some() }
+     /// For the window: what the rules did.
+     pub fn told(&self) -> String {
+         let what = if !self.free { "JSON" } else if self.budget.is_some() { "limited thought" } else { "" };
+@@ -841,6 +900,7 @@ impl Rules {
+         if !self.heads.is_empty() { return self.muse_allows(id); }
+         if self.spent() { return id == self.words.tk.c.think_end; }
+         if self.no_thoughts && id == self.words.tk.c.think { return false; }
++        if self.in_call() { let w = self.words.clone(); return self.call.as_mut().is_some_and(|c| c.feed(id, &w.tk, false)); }
+         if self.free { return true; }
+         if self.calls(id) { return true; }
+         let c = self.words.tk.c;
+@@ -857,7 +917,10 @@ impl Rules {
+     pub fn take(&mut self, id: u32) {
+         self.written += 1;
+         if !self.heads.is_empty() { return self.muse_take(id); }
++        if self.in_call() { let w = self.words.clone(); if let Some(c) = self.call.as_mut() { c.feed(id, &w.tk, true); } return; }
+         if self.phase == Phase::Thinking { self.thought += 1; self.called |= id == self.words.tk.c.think_end; }
++        // a call begins: from here on its form is fixed
++        if self.free && id == self.words.tk.c.calls { if let Some(c) = self.call.as_mut() { c.begin(); self.phase = Phase::Call; return; } }
+         if self.free { let c = self.words.tk.c; if id == c.think { self.phase = Phase::Thinking; } else if id == c.think_end { self.phase = Phase::Open; } return; }
+         if self.calls(id) { self.phase = if self.words.tk.bytes(id) == b"<" { Phase::Call } else { Phase::Json }; return; }
+         let c = self.words.tk.c;
+@@ -865,7 +928,7 @@ impl Rules {
+             (Phase::Call, _) => {}
+             (Phase::Open, _) if id == c.think => self.phase = Phase::Thinking,
+             (Phase::Thinking, _) => if id == c.think_end { self.phase = Phase::Json; },
+-            _ if id == c.calls => self.phase = Phase::Call,
++            _ if id == c.calls => { if let Some(c) = self.call.as_mut() { c.begin(); } self.phase = Phase::Call; }
+             _ if id == c.eos => {}
+             _ => {
+                 self.phase = Phase::Json;
+@@ -883,6 +946,11 @@ impl Rules {
+         }
+         if self.spent() { self.cut = true; let end = self.words.tk.c.think_end as usize; for (i, l) in logits.iter_mut().enumerate() { if i != end { *l = f32::NEG_INFINITY; } } return; }
+         if self.no_thoughts { logits[self.words.tk.c.think as usize] = f32::NEG_INFINITY; }
++        if self.in_call() {
++            let n = self.words.tk.len();
++            for (i, l) in logits.iter_mut().enumerate() { if i >= n || !self.allows(i as u32) { *l = f32::NEG_INFINITY; } }
++            return;
++        }
+         if self.free { return; }
+         let mut ok = vec![false; logits.len()];
+         let usual = self.words.tk.usual();
+@@ -1106,6 +1174,47 @@ mod tests {
+         // without it thoughts are free
+         assert!(Rules::open(tk, &[], false).unwrap().allows(c.think));
+     }
++    /// NemoChonk: only a tool that exists, only a JSON object as its arguments.
++    #[test] fn tool_calls_keep_their_form() {
++        use crate::tok::{ARGS, CALLS, EOS, THINK};
++        let words = ["read", "rea", "d", "write", "delete", "{", "}", "\"a\"", ":", "1", " ", "oops", "Hi"];
++        let (tk, w) = toy(Family::Tekken, &words);
++        let w = |s: &str| 100 + w(s);
++        let tools = ["read".to_string(), "write".to_string()];
++        let open = |begun| Rules::open(tk.clone(), &tools, false).unwrap().calls_of(&tools, begun).unwrap();
++        let feed = |r: &mut Rules, ids: &[u32]| for &id in ids { assert!(r.allows(id), "token {id}"); r.take(id); };
++        // text is free until a call begins; then the name is one of the tools
++        let mut r = open(None);
++        feed(&mut r, &[w("Hi"), w("oops"), CALLS]);
++        for bad in ["delete", "oops", "{"] { assert!(!r.allows(w(bad)), "{bad}"); }
++        assert!(!r.allows(ARGS) && !r.allows(EOS) && !r.allows(THINK));
++        feed(&mut r, &[w("rea")]);
++        assert!(!r.allows(ARGS), "half a name");
++        feed(&mut r, &[w("d"), ARGS]);
++        // the arguments are an object, whole before anything else comes
++        for bad in ["oops", "1", "}"] { assert!(!r.allows(w(bad)), "{bad}"); }
++        feed(&mut r, &[w("{"), w("\"a\""), w(":")]);
++        assert!(!r.allows(CALLS) && !r.allows(EOS) && !r.allows(w("}")) && !r.allows(w("oops")));
++        feed(&mut r, &[w(" "), w("1"), w("}")]);
++        assert!(!r.allows(w("oops")) && !r.allows(w("}")) && r.allows(EOS));
++        // a second call is held to the same
++        feed(&mut r, &[CALLS]);
++        assert!(!r.allows(w("delete")));
++        feed(&mut r, &[w("write"), ARGS, w("{"), w("}"), EOS]);
++        // a call from within a thought is held to the same
++        let mut r = open(None);
++        feed(&mut r, &[THINK, CALLS]);
++        assert!(!r.allows(w("oops")) && r.allows(w("read")));
++        // what the server has begun
++        let mut r = open(Some(false));
++        assert!(!r.allows(w("oops")) && r.allows(w("read")));
++        let mut r = open(Some(true));
++        assert!(!r.allows(w("read")) && r.allows(w("{")));
++        // the mask says the same as the questions one by one
++        let mut r = open(None);
++        feed(&mut r, &[CALLS]);
++        assert_eq!(allowed(&mut r, tk.len()), [w("read"), w("rea"), w("write"), w(" ")]);
++    }
+     /// With the model's own words: set PYROCLAST_MODEL to the model folder and run with --ignored.
+     /// A thought ends after so many tokens, and nothing else is touched. Needs a model's tokenizer: PYROCLAST_MODEL.
+     #[test] #[ignore] fn limited_thoughts() {
+diff --git a/src/server.rs b/src/server.rs
+index 1ca49eb..b2fcf62 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -933,6 +933,12 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
+     };
+     // NemoChonk at `max` may begin to think in the middle of a call that it has to make, and the call would be lost
+     let rules = if tk.family == Family::Tekken && p.start != prompt::Start::Text { Some(match rules { Some(r) => r, None => Rules::open(tk.clone(), &p.tools, false).map_err(bad)? }.no_thoughts()) } else { rules };
++    // NemoChonk: a call names one of the tools and has a JSON object as arguments, whatever the model would like
++    let rules = if tk.family == Family::Tekken && !p.tools.is_empty() {
++        let begun = match p.start { prompt::Start::Text => None, prompt::Start::ToolName => Some(false), prompt::Start::ToolArgs(_) => Some(true) };
++        let r = match rules { Some(r) => r, None => Rules::open(tk.clone(), &p.tools, within_thought(&p.ids, &p.begun, tk)).map_err(bad)? };
++        Some(r.calls_of(&p.tools, begun).map_err(bad)?)
++    } else { rules };
+     // room for at least a short answer; the wording is the one clients know from llama.cpp
+     if p.ids.len() + 64 > ctx { return Err(("exceed_context_size_error", format!("request ({} tokens) exceeds the available context size ({ctx} tokens), try increasing it", p.ids.len()))); }
+     Ok((p, sp, stops.into_iter().filter(|s| !s.is_empty()).collect(), max, rules))
+diff --git a/src/tok.rs b/src/tok.rs
+index 879908b..0d8a99b 100644
+--- a/src/tok.rs
++++ b/src/tok.rs
+@@ -231,6 +231,13 @@ impl Tokenizer {
+     /// For tests: these words, and control tokens without text.
+     #[cfg(test)]
+     pub fn toy(family: Family, words: &[&str]) -> Tokenizer {
++        if family == Family::Tekken {
++            // NemoChonk's control tokens stand below its words: here the words begin at 100
++            let mut bytes = vec![vec![]; 100];
++            bytes.extend(words.iter().map(|w| w.as_bytes().to_vec()));
++            let usual = 100..bytes.len() as u32;
++            return Tokenizer { joins: None, family, next: false, c: Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS }, bytes, rank: HashMap::new(), base: 0, usual, ascii: [0; 128] };
++        }
+         let (usual, len, c) = match family {
+             Family::Muse => (muse::BEGIN, muse::IMG + 1, Control { eos: muse::END_OF_TURN, think: muse::PAD, think_end: muse::PAD, calls: muse::PAD }),
+             Family::Qwen => (qwen::END_OF_TEXT, qwen::THINK_END + 1, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL }),

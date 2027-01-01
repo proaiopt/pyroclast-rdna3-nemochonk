@@ -22,7 +22,7 @@ export DEBIAN_FRONTEND=noninteractive
 { apt-get update -qq && apt-get install -y -qq git ca-certificates; } </dev/null >/dev/null || die "apt mislukte"
 if [ -d "$DIR/.git" ]; then git -C "$DIR" pull -q --ff-only </dev/null || die "git pull mislukte in $DIR"
 else git clone -q "$REPO" "$DIR" </dev/null || die "git clone van $REPO mislukte (bestaat de repo en is hij openbaar?)"; fi
-[ -f "$DIR/bin/pyr-auto.sh" ] || die "bin/pyr-auto.sh ontbreekt in de repo: upload de mappen bin, host en systemd mee, niet alleen de losse bestanden"
+[ -f "$DIR/bin/pyr-auto.sh" ] || die "bin/pyr-auto.sh ontbreekt in de repo: upload de mappen bin, host, patches en systemd mee, niet alleen de losse bestanden"
 systemctl reset-failed pyr-install 2>/dev/null
 echo "=== start $(date -Is)" >> "$LOG"
 from=$(wc -l < "$LOG")
