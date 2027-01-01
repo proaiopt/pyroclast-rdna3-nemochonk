@@ -185,6 +185,26 @@ index 83ce6a4..ab2c8ca 100644
      /// With the model's own words: set PYROCLAST_MODEL to the model folder and run with --ignored.
      /// A thought ends after so many tokens, and nothing else is touched. Needs a model's tokenizer: PYROCLAST_MODEL.
      #[test] #[ignore] fn limited_thoughts() {
+diff --git a/src/prompt.rs b/src/prompt.rs
+index 507836c..2e58eae 100644
+--- a/src/prompt.rs
++++ b/src/prompt.rs
+@@ -481,7 +481,14 @@ impl Answer {
+         let (name, args) = (std::mem::take(&mut self.name), std::mem::take(&mut self.args));
+         let had_args = self.mode == Mode::Args;
+         self.mode = Mode::Text;
+-        if !whole && J::parse(&args).is_err() { return; } // cut off in the middle
++        // cut off in the middle: the call is dropped, so say in the server's log what it was (begin and end)
++        if !whole && J::parse(&args).is_err() {
++            let all: Vec<char> = args.chars().collect();
++            let begin: String = all.iter().take(500).collect();
++            let end: String = all[all.len().saturating_sub(1500)..].iter().collect();
++            eprintln!("dropped a tool call that was cut off: {:?}, {} characters of arguments\n  begin: {:?}\n  end: {:?}", name.trim(), all.len(), begin, end);
++            return;
++        }
+         let name = name.trim();
+         if !had_args && name.starts_with(['[', '{']) {
+             // older form: a JSON list of {"name", "arguments"}
 diff --git a/src/server.rs b/src/server.rs
 index 1ca49eb..b2fcf62 100644
 --- a/src/server.rs
